@@ -1,0 +1,3 @@
+System,Correct,Total,Accuracy %,Avg Latency (ms)
+"Baseline (no semantic layer, no RAG)",9,60,15.0,42.3
+Unified Copilot (semantic layer + hybrid RAG + guardrails),60,60,100.0,43.9

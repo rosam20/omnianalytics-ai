@@ -1,0 +1,296 @@
+# Unified Semantic Layer — Single Source of Truth for Commerce & Supply Chain KPIs.
+# Used by Schema/RAG, OfflineLLM, OpenAI/Groq LLMs, Evaluation Benchmarks, and Power BI docs.
+
+domains:
+  commerce:
+    base_from: |
+      FROM orders o
+      JOIN order_items oi ON oi.order_id = o.order_id
+      JOIN products p ON p.product_id = oi.product_id
+      JOIN customers c ON c.customer_id = o.customer_id
+      JOIN warehouses w ON w.warehouse_id = o.warehouse_id
+      JOIN suppliers s ON s.supplier_id = p.supplier_id
+    # Cancelled orders never count towards commercial KPIs.
+    base_filter: "o.status <> 'cancelled'"
+
+  inventory:
+    base_from: |
+      FROM inventory i
+      JOIN products p ON p.product_id = i.product_id
+      JOIN warehouses w ON w.warehouse_id = i.warehouse_id
+      JOIN suppliers s ON s.supplier_id = p.supplier_id
+    base_filter: "1 = 1"
+
+  deliveries:
+    base_from: |
+      FROM deliveries d
+      JOIN suppliers s ON s.supplier_id = d.supplier_id
+      JOIN warehouses w ON w.warehouse_id = d.warehouse_id
+    base_filter: "1 = 1"
+
+# Backwards-compatible aliases pointing to default commerce domain
+base_from: |
+  FROM orders o
+  JOIN order_items oi ON oi.order_id = o.order_id
+  JOIN products p ON p.product_id = oi.product_id
+  JOIN customers c ON c.customer_id = o.customer_id
+  JOIN warehouses w ON w.warehouse_id = o.warehouse_id
+  JOIN suppliers s ON s.supplier_id = p.supplier_id
+base_filter: "o.status <> 'cancelled'"
+
+tables:
+  customers:
+    description: One row per customer with region, city, and segment.
+    columns:
+      customer_id: primary key
+      name: customer name
+      city: city name
+      region: sales region (North/South/East/West/Central)
+      segment: Consumer / Corporate / Home Office
+      signup_date: ISO date (YYYY-MM-DD)
+  suppliers:
+    description: Suppliers providing products, with lead times and reliability tiers.
+    columns:
+      supplier_id: primary key
+      supplier_name: supplier name (Supplier 01..12)
+      region: supplier region (North/South/East/West)
+      lead_time_days: standard lead time in days
+      reliability_tier: Strategic / Standard / At Risk
+  warehouses:
+    description: Regional fulfillment warehouses.
+    columns:
+      warehouse_id: primary key
+      warehouse_name: warehouse name (Warehouse North/South/East/West)
+      region: warehouse region
+      capacity_units: storage capacity in units
+  products:
+    description: Product catalogue linked to suppliers with cost, list price, and reorder level.
+    columns:
+      product_id: primary key
+      product_name: product name
+      category: product category
+      cost: unit cost (₹)
+      price: list price (₹)
+      reorder_level: replenishment threshold in units
+      supplier_id: FK suppliers
+  inventory:
+    description: Current stock snapshot per product and warehouse.
+    columns:
+      inventory_id: primary key
+      product_id: FK products
+      warehouse_id: FK warehouses
+      stock_quantity: available stock units
+      last_updated: snapshot ISO date
+  orders:
+    description: One row per customer order with fulfilling warehouse and status.
+    columns:
+      order_id: primary key
+      customer_id: FK customers
+      warehouse_id: FK warehouses
+      order_date: ISO date (YYYY-MM-DD)
+      status: delivered, returned, or cancelled
+      payment_method: UPI / Credit Card / Debit Card / Net Banking / COD
+      delivery_days: customer delivery duration in days
+  order_items:
+    description: Line items per order. Revenue = quantity * unit_price (net of discount).
+    columns:
+      item_id: primary key
+      order_id: FK orders
+      product_id: FK products
+      quantity: units ordered
+      unit_price: net price paid per unit (₹)
+  deliveries:
+    description: Inbound supplier shipments to warehouses with expected vs actual arrival dates.
+    columns:
+      delivery_id: primary key
+      supplier_id: FK suppliers
+      warehouse_id: FK warehouses
+      expected_date: promised ISO arrival date
+      actual_date: actual ISO arrival date
+      quantity: units delivered
+
+metrics:
+  # ── Commerce KPIs ──
+  revenue:
+    domain: commerce
+    sql: "SUM(oi.quantity * oi.unit_price)"
+    description: Total sales value of non-cancelled orders (quantity x unit price).
+    synonyms: [sales, total sales, turnover, gmv]
+    additive: true
+    unit: "₹"
+  profit:
+    domain: commerce
+    sql: "SUM(oi.quantity * (oi.unit_price - p.cost))"
+    description: Gross profit = revenue minus product cost for non-cancelled orders.
+    synonyms: [earnings, gross profit, net profit]
+    additive: true
+    unit: "₹"
+  profit_margin:
+    domain: commerce
+    sql: "SUM(oi.quantity * (oi.unit_price - p.cost)) * 100.0 / NULLIF(SUM(oi.quantity * oi.unit_price), 0)"
+    description: Gross profit as a percentage of revenue.
+    synonyms: [margin, margins, profit margin percentage]
+    additive: false
+    unit: "%"
+  orders:
+    domain: commerce
+    sql: "COUNT(DISTINCT o.order_id)"
+    description: Number of distinct non-cancelled orders.
+    synonyms: [order count, number of orders, order volume]
+    additive: false
+    integer: true
+  units_sold:
+    domain: commerce
+    sql: "SUM(oi.quantity)"
+    description: Total units sold across non-cancelled orders.
+    synonyms: [units, quantity sold, items sold, volume]
+    additive: true
+    integer: true
+  aov:
+    domain: commerce
+    sql: "SUM(oi.quantity * oi.unit_price) * 1.0 / NULLIF(COUNT(DISTINCT o.order_id), 0)"
+    description: Average order value = revenue divided by distinct non-cancelled orders.
+    synonyms: [average order value, avg order value, basket size]
+    additive: false
+    unit: "₹"
+  customers:
+    domain: commerce
+    sql: "COUNT(DISTINCT o.customer_id)"
+    description: Active customers = distinct customers with at least one non-cancelled order.
+    synonyms: [active customers, unique customers, number of customers, customer count, buyers]
+    additive: false
+    integer: true
+
+  # ── Inventory KPIs ──
+  stock_quantity:
+    domain: inventory
+    sql: "SUM(i.stock_quantity)"
+    description: Total available inventory units across warehouses.
+    synonyms: [stock, inventory, stock units, inventory units, on hand, available stock]
+    additive: true
+    integer: true
+  inventory_value:
+    domain: inventory
+    sql: "SUM(i.stock_quantity * p.cost)"
+    description: Total inventory valuation at unit cost (stock_quantity x cost).
+    synonyms: [stock value, warehouse value, inventory valuation]
+    additive: true
+    unit: "₹"
+
+  # ── Supplier Delivery KPIs ──
+  deliveries:
+    domain: deliveries
+    sql: "COUNT(d.delivery_id)"
+    description: Total number of inbound supplier deliveries recorded.
+    synonyms: [delivery count, shipments, inbound deliveries, number of deliveries]
+    additive: true
+    integer: true
+  avg_delay_days:
+    domain: deliveries
+    sql: "AVG(julianday(d.actual_date) - julianday(d.expected_date))"
+    description: Average supplier delivery delay in days (actual minus expected date).
+    synonyms: [average delay, delivery delay, avg delay, delay days, late days]
+    additive: false
+    unit: " days"
+  late_deliveries:
+    domain: deliveries
+    sql: "SUM(CASE WHEN julianday(d.actual_date) > julianday(d.expected_date) THEN 1 ELSE 0 END)"
+    description: Count of deliveries arriving after the expected date.
+    synonyms: [late shipments, delayed deliveries, missed deliveries]
+    additive: true
+    integer: true
+  late_delivery_rate:
+    domain: deliveries
+    sql: "SUM(CASE WHEN julianday(d.actual_date) > julianday(d.expected_date) THEN 1 ELSE 0 END) * 100.0 / NULLIF(COUNT(d.delivery_id), 0)"
+    description: Percentage of supplier deliveries arriving later than expected.
+    synonyms: [late rate, delay rate, late delivery percentage, supplier late rate]
+    additive: false
+    unit: "%"
+  delivered_units:
+    domain: deliveries
+    sql: "SUM(d.quantity)"
+    description: Total units delivered by suppliers to warehouses.
+    synonyms: [units delivered, inbound units, supplied units]
+    additive: true
+    integer: true
+
+dimensions:
+  category:
+    sql: "p.category"
+    kind: categorical
+    domains: [commerce, inventory]
+    description: Product category
+    synonyms: [categories, product category, product categories]
+  product:
+    sql: "p.product_name"
+    kind: categorical
+    domains: [commerce, inventory]
+    description: Product name
+    synonyms: [products, item, items, sku]
+  region:
+    sql: "c.region"
+    sql_by_domain:
+      commerce: "c.region"
+      inventory: "w.region"
+      deliveries: "s.region"
+    kind: categorical
+    domains: [commerce, inventory, deliveries]
+    description: Geographic region
+    synonyms: [regions, area, zone]
+  city:
+    sql: "c.city"
+    kind: categorical
+    domains: [commerce]
+    description: Customer city
+    synonyms: [cities]
+  segment:
+    sql: "c.segment"
+    kind: categorical
+    domains: [commerce]
+    description: Customer segment (Consumer, Corporate, Home Office)
+    synonyms: [segments, customer segment, customer segments]
+  payment_method:
+    sql: "o.payment_method"
+    kind: categorical
+    domains: [commerce]
+    description: Payment method (UPI, Credit Card, Debit Card, Net Banking, COD)
+    synonyms: [payment method, payment methods, payment type, payment]
+  warehouse:
+    sql: "w.warehouse_name"
+    kind: categorical
+    domains: [commerce, inventory, deliveries]
+    description: Regional fulfillment warehouse
+    synonyms: [warehouses, fulfillment center, hub, depot]
+  supplier:
+    sql: "s.supplier_name"
+    kind: categorical
+    domains: [commerce, inventory, deliveries]
+    description: Product supplier name
+    synonyms: [suppliers, vendor, vendors]
+  month:
+    sql: "strftime('%Y-%m', o.order_date)"
+    sql_by_domain:
+      commerce: "strftime('%Y-%m', o.order_date)"
+      deliveries: "strftime('%Y-%m', d.expected_date)"
+    kind: time
+    domains: [commerce, deliveries]
+    description: Month (YYYY-MM)
+    synonyms: [months, monthly, over time, trend, trends]
+  quarter:
+    sql: "strftime('%Y', o.order_date) || '-Q' || ((CAST(strftime('%m', o.order_date) AS INTEGER) + 2) / 3)"
+    sql_by_domain:
+      commerce: "strftime('%Y', o.order_date) || '-Q' || ((CAST(strftime('%m', o.order_date) AS INTEGER) + 2) / 3)"
+      deliveries: "strftime('%Y', d.expected_date) || '-Q' || ((CAST(strftime('%m', d.expected_date) AS INTEGER) + 2) / 3)"
+    kind: time
+    domains: [commerce, deliveries]
+    description: Calendar quarter (YYYY-Qn)
+    synonyms: [quarters, quarterly]
+  year:
+    sql: "strftime('%Y', o.order_date)"
+    sql_by_domain:
+      commerce: "strftime('%Y', o.order_date)"
+      deliveries: "strftime('%Y', d.expected_date)"
+    kind: time
+    domains: [commerce, deliveries]
+    description: Calendar year (YYYY)
+    synonyms: [years, yearly, annual, annually]

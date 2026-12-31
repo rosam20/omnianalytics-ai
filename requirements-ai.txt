@@ -1,0 +1,7 @@
+# Optional AI extras for live LLMs, LangGraph orchestration, dense RAG, and ReportLab PDFs
+-r requirements.txt
+openai>=1.40
+langgraph>=0.2
+chromadb>=0.5
+sentence-transformers>=3.0
+reportlab>=4.0
